@@ -28,15 +28,10 @@
 
 std::atomic<bool> quit_requested{false};
 
-// MODIFICACION
-std::atomic<bool> cancel_copy{false};
-
 // Copiar archivos
 std::expected<void, std::system_error> copy_file(const std::string& src_path, const std::string& dest_path, mode_t dst_perms=0) {
 	const char* srcpath = src_path.c_str();
 	const char* destpath = dest_path.c_str();
-
-  // MODIFICACION
 
 	// Abrir archivo de ORIGEN
 	int fd_origen = open(srcpath, O_RDONLY);
@@ -73,17 +68,14 @@ std::expected<void, std::system_error> copy_file(const std::string& src_path, co
 	ssize_t total_read = 0;
 	
 	while (total_read < size) {
-    // MODIFICACION
-    if (!cancel_copy) {
-		  bytes_read = read(fd_origen, buffer.data() + total_read, size - total_read);
-		  if (bytes_read == -1) {
-			  return std::unexpected(std::system_error(errno, std::system_category(), "Error al leer el archivo de ORIGEN"));
-	  	}
-		  else if (bytes_read == 0) {
-			  break;
+	  bytes_read = read(fd_origen, buffer.data() + total_read, size - total_read);
+	    if (bytes_read == -1) {
+		    return std::unexpected(std::system_error(errno, std::system_category(), "Error al leer el archivo de ORIGEN"));
 		  }
-		  total_read += bytes_read;
-    }
+	    else if (bytes_read == 0) {
+		    break;
+	    }
+	  total_read += bytes_read;
 	}
 	buffer.resize(total_read);
 	
@@ -92,15 +84,11 @@ std::expected<void, std::system_error> copy_file(const std::string& src_path, co
 	ssize_t total_written = 0;
 
 	while (total_written < buffer.size()) {
-
-    // MODIFICACION
-    if (!cancel_copy) {
-		  bytes_written = write(fd_destino, buffer.data() + total_written, buffer.size() - total_written);
-		  if (bytes_written == -1) {
-			  return std::unexpected(std::system_error(errno, std::system_category(), "Error al escribir en el archivo de DESTINO"));
-		  }
-		  total_written += bytes_written;
-	  }
+		bytes_written = write(fd_destino, buffer.data() + total_written, buffer.size() - total_written);
+		if (bytes_written == -1) {
+		  return std::unexpected(std::system_error(errno, std::system_category(), "Error al escribir en el archivo de DESTINO"));
+		}
+		total_written += bytes_written;
   }
 	close(fd_origen);
 	close(fd_destino);
@@ -127,14 +115,11 @@ std::expected<pid_t, std::system_error> read_server_pid(const std::string& pid_f
 }
 
 bool is_server_running(pid_t pid) {
-  if (kill(pid, 0) == -1) {
-    if(errno == ESRCH) {
-      std::println(stdout, "El proceso no existe.");
-      return false;
-    }
-  } else {
-    return true;
-  }
+  if (pid <= 1) return false;
+  if (kill(pid, 0) == 0) return true;
+  if (errno == ESRCH) return false;   // no existe
+  // EPERM -> existe pero no tienes permisos para señalizarlo
+  if (errno == EPERM) return true;
   return false;
 }
 
@@ -174,18 +159,12 @@ void signal_handler(int signum) {
   switch (signum) {
   case SIGTERM:
     write(STDOUT_FILENO, "Recibida señal SIGTERM\n", 24); 
+    quit_requested = true;
     break;
   case SIGINT:
     write(STDOUT_FILENO, "Señal de terminación recibida, cerrando...\n", 45);
     quit_requested = true;
     break;
-
-    // MODIFICACIÓN
-  case SIGUSR1: 
-    write(STDOUT_FILENO, "Cancelando la copia...\n", 24);
-    cancel_copy = true;
-    break;
-
   default:
     write(STDOUT_FILENO, "Recibida señal desconocida\n", 29);
     break;
@@ -272,13 +251,7 @@ void run_server(int fifo_fd, const std::string& backup_dir) {
     if (!resultado.has_value()) {
       std::println("error al hacer backup de {}: {}", ruta_origen, resultado.error().what());
       return;
-    } 
-    // MODIFICACION
-    else if (cancel_copy) {
-      std::println("backup fue cancelado: {} -> {}", ruta_origen, ruta_destino);
-    }
-
-    else {
+    } else {
       std::println("backup completado: {} -> {}", ruta_origen, ruta_destino);
     }
   }
@@ -328,6 +301,7 @@ int main(int argc, char* argv[]) {
   pid_t pid_servidor = servidor.value();
   if (is_server_running(pid_servidor)) { // Si hay un servidor ejecutandose
     std::println(stderr, "ERROR: Otro servidor está ejecutándose.");
+    std::println("PID: {}", pid_servidor);
     return EXIT_FAILURE;
   } else { 
     std::println(stdout, "Advertencia: El archivo tiene un pid de un servidor anterior");
@@ -371,5 +345,6 @@ int main(int argc, char* argv[]) {
 
   // 9) Entra en un bucle infinito esperando señales.
   run_server(fd_fifo, directorio_destino);
+  close(fd_fifo);
   return EXIT_SUCCESS;
 }
